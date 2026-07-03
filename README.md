@@ -1,3 +1,10 @@
+## Credit Scoring Agent
+
+A separate project in this repo: [`credit-scoring-agent/`](credit-scoring-agent/) is
+a Streamlit GUI + scoring engine for grading hire-purchase (vehicle) loan
+applicants 1-100 against DSR/LTV underwriting rules. See its
+[README](credit-scoring-agent/README.md) for setup and details.
+
 # Rox Fishing Bot
 
 Ragnarok X Mobile - Auto Fishing
