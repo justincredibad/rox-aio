@@ -45,18 +45,18 @@ def estimate_from_comparables(comparable_prices: list[float]) -> ValuationEstima
     )
 
 
-def estimate_from_depreciation(
+def estimate_from_coe_remaining(
     omv_or_price: float,
-    vehicle_age_years: float,
+    remaining_coe_years: float,
+    coe_cycle_years: float = 10,
     annual_mileage_km: float = 15_000,
-    coe_life_years: float = 10,
 ) -> ValuationEstimate:
-    """Straight-line COE depreciation heuristic fallback.
-
-    Depreciates the OMV/price linearly to ~0 over the COE life, then applies
-    a mileage adjustment for usage above the 15,000 km/year SG norm.
+    """Straight-line depreciation against the vehicle's *actual* remaining
+    COE life (see ``credit_agent.coe``), rather than a guessed age. A car
+    with a lapsed/near-expiry COE and no renewal is worth close to scrap
+    value regardless of how "new" it otherwise looks.
     """
-    remaining_life_ratio = max(0.0, (coe_life_years - vehicle_age_years) / coe_life_years)
+    remaining_life_ratio = max(0.0, min(1.0, remaining_coe_years / coe_cycle_years))
     base_value = omv_or_price * remaining_life_ratio
 
     mileage_excess = max(0.0, annual_mileage_km - 15_000)
@@ -67,6 +67,24 @@ def estimate_from_depreciation(
         suggested_valuation=round(adjusted_value, 2),
         low=round(adjusted_value * 0.9, 2),
         high=round(adjusted_value * 1.1, 2),
-        method="straight-line COE depreciation heuristic",
+        method="straight-line depreciation against remaining COE life",
         sample_size=0,
     )
+
+
+def estimate_from_depreciation(
+    omv_or_price: float,
+    vehicle_age_years: float,
+    annual_mileage_km: float = 15_000,
+    coe_life_years: float = 10,
+) -> ValuationEstimate:
+    """Straight-line COE depreciation heuristic fallback, keyed off vehicle
+    age. Prefer ``estimate_from_coe_remaining`` when the actual COE expiry
+    date is known, since renewed COEs break the age-based assumption.
+    """
+    remaining_coe_years = max(0.0, coe_life_years - vehicle_age_years)
+    estimate = estimate_from_coe_remaining(
+        omv_or_price, remaining_coe_years, coe_life_years, annual_mileage_km
+    )
+    estimate.method = "straight-line COE depreciation heuristic (age-based)"
+    return estimate

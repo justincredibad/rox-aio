@@ -51,18 +51,35 @@ fail (capped below the auto-approval threshold).
 
 ## Vehicle valuation
 
-`credit_agent/valuation.py` estimates collateral value two ways, without
-scraping sgcarmart.com or Carro (neither offers a public API, and automated
-scraping may violate their terms of service):
+`credit_agent/valuation.py` estimates collateral value multiple ways:
 
-1. **Comparables:** paste asking prices for similar listings you found
-   manually on sgcarmart/Carro; the tool returns the median as a suggested
-   valuation.
-2. **Depreciation heuristic:** a straight-line COE depreciation estimate from
-   OMV, vehicle age, and mileage, when no comparables are available.
-
-For production use, replace this with a licensed valuation data feed or an
-official data partnership with these providers.
+1. **Comparables (manual):** paste asking prices for similar listings you
+   found manually on sgcarmart/Carro; the tool returns the median as a
+   suggested valuation.
+2. **Comparables (Selenium search):** `credit_agent/scraper.py` runs a
+   single, on-demand headless-Chrome search against sgcarmart.com for a
+   given make/model/year and extracts comparable listing prices. This is a
+   single-vehicle lookup for one application at a time, not a bulk crawler.
+   **Before pointing this at the live site:** read sgcarmart's Terms of Use
+   and robots.txt, get compliance/legal sign-off, and verify the
+   `PARAM_*`/`RESULT_PRICE_CSS_SELECTOR` placeholders in `scraper.py`
+   against the site's current search form and result markup — they have
+   **not** been verified against a live fetch, because this project was
+   developed in a sandbox whose network policy blocks outbound access to
+   sgcarmart.com. Prefer a licensed data feed or official API/partnership
+   over scraping wherever one is available. Requires `selenium` (already in
+   `requirements.txt`) and a Chrome/Chromium browser reachable from wherever
+   the app runs; Selenium >= 4.6 resolves a matching driver automatically.
+3. **COE-remaining depreciation:** `credit_agent/coe.py` computes a
+   vehicle's remaining Certificate of Entitlement life from its
+   registration date (standard 10-year term) or actual COE expiry if
+   renewed, and `estimate_from_coe_remaining` depreciates OMV/price
+   straight-line against that remaining life — a car nearing COE expiry
+   with no renewal is worth close to scrap value, not a simple age-based
+   discount. This is the fallback shown in the GUI if the live search
+   fails, and can also be used standalone.
+4. **Depreciation heuristic (manual age):** same idea as (3) but takes a
+   manually-entered vehicle age instead of a real COE expiry date.
 
 ## MyInfo / CPF KYC
 
@@ -100,10 +117,14 @@ credit-scoring-agent/
 │   ├── models.py               # Applicant / loan / score data models
 │   ├── scoring.py               # DSR/LTV rules + 1-100 scoring engine
 │   ├── valuation.py             # Vehicle valuation estimator
-│   └── myinfo.py                 # Mock MyInfo/CPF KYC client
+│   ├── coe.py                    # COE expiry / remaining-life date math
+│   ├── scraper.py                 # Selenium sgcarmart comparable lookup
+│   └── myinfo.py                   # Mock MyInfo/CPF KYC client
 ├── tests/
 │   ├── test_scoring.py
-│   └── test_valuation.py
+│   ├── test_valuation.py
+│   ├── test_coe.py
+│   └── test_scraper.py
 └── requirements.txt
 ```
 

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 import streamlit as st
 
+from credit_agent.coe import coe_status
 from credit_agent.models import (
     Applicant,
     CBESRecord,
@@ -13,7 +16,11 @@ from credit_agent.models import (
 )
 from credit_agent.myinfo import MockMyInfoClient
 from credit_agent.scoring import AUTO_APPROVE_THRESHOLD, REFER_THRESHOLD, score_application
-from credit_agent.valuation import estimate_from_comparables, estimate_from_depreciation
+from credit_agent.valuation import (
+    estimate_from_comparables,
+    estimate_from_coe_remaining,
+    estimate_from_depreciation,
+)
 
 st.set_page_config(page_title="Credit Scoring Agent", page_icon="🚗", layout="wide")
 
@@ -100,17 +107,23 @@ with col2:
 st.subheader("Vehicle valuation")
 valuation_method = st.radio(
     "Valuation source",
-    ["Enter valuation directly", "Estimate from comparable listings (sgcarmart/Carro)", "Estimate via depreciation heuristic"],
+    [
+        "Enter valuation directly",
+        "Paste comparable listing prices (sgcarmart/Carro)",
+        "Search sgcarmart via Selenium (make/model/year + COE expiry)",
+        "Estimate via depreciation heuristic (manual age)",
+    ],
     horizontal=False,
 )
 
 vehicle_valuation = purchase_price
 if valuation_method == "Enter valuation directly":
     vehicle_valuation = st.number_input("Vehicle valuation (SGD)", min_value=0.0, value=purchase_price, step=500.0)
-elif valuation_method == "Estimate from comparable listings (sgcarmart/Carro)":
+
+elif valuation_method == "Paste comparable listing prices (sgcarmart/Carro)":
     st.caption(
         "Paste asking prices of comparable listings you've found on sgcarmart.com "
-        "or Carro (this tool does not scrape those sites automatically)."
+        "or Carro."
     )
     raw_prices = st.text_input("Comparable prices, comma-separated (SGD)", value="88000, 91000, 89500")
     try:
@@ -123,6 +136,78 @@ elif valuation_method == "Estimate from comparable listings (sgcarmart/Carro)":
         )
     except ValueError as exc:
         st.error(str(exc))
+
+elif valuation_method == "Search sgcarmart via Selenium (make/model/year + COE expiry)":
+    st.caption(
+        "Runs a single, on-demand headless-browser search against sgcarmart.com for "
+        "comparable listings, and computes remaining COE life from the registration "
+        "date (10-year standard term, or supply the actual COE expiry if renewed). "
+        "Requires `selenium` + a Chrome/Chromium browser reachable from wherever this "
+        "app runs, and outbound network access to sgcarmart.com - see the README for "
+        "the ToS/robots.txt caveats before using this against the live site."
+    )
+    make = st.text_input("Make", value="Toyota")
+    model = st.text_input("Model", value="Corolla Altis")
+    year_of_manufacture = st.number_input(
+        "Year of manufacture / registration", min_value=1990, max_value=dt.date.today().year, value=2019
+    )
+    coe_col1, coe_col2 = st.columns(2)
+    with coe_col1:
+        registration_date = st.date_input(
+            "Registration date", value=dt.date(int(year_of_manufacture), 1, 1)
+        )
+    with coe_col2:
+        coe_renewed = st.checkbox("COE has been renewed (enter actual expiry instead)")
+        coe_expiry_input = (
+            st.date_input("Actual COE expiry date", value=dt.date.today())
+            if coe_renewed
+            else None
+        )
+
+    status = coe_status(
+        registration_date=None if coe_renewed else registration_date,
+        coe_expiry_date=coe_expiry_input if coe_renewed else None,
+    )
+    if status.expired:
+        st.error(f"COE expired on {status.expiry_date} - vehicle must be deregistered/renewed.")
+    else:
+        st.info(f"COE expiry: {status.expiry_date} ({status.remaining_years:.1f} years remaining)")
+
+    if st.button("Run sgcarmart comparable search"):
+        try:
+            from credit_agent.scraper import fetch_comparables_via_selenium
+
+            prices = fetch_comparables_via_selenium(
+                make=make,
+                model=model,
+                year_from=int(year_of_manufacture),
+            )
+            estimate = estimate_from_comparables(prices)
+            st.session_state["scraper_estimate"] = estimate
+            st.success(
+                f"Found {len(prices)} comparable(s). Suggested valuation: "
+                f"SGD {estimate.suggested_valuation:,.2f} "
+                f"(range SGD {estimate.low:,.2f} - {estimate.high:,.2f})"
+            )
+        except RuntimeError as exc:
+            st.error(str(exc))
+            st.caption(
+                "Falling back to the COE-remaining depreciation estimate below."
+            )
+
+    if "scraper_estimate" in st.session_state:
+        vehicle_valuation = st.session_state["scraper_estimate"].suggested_valuation
+    else:
+        annual_mileage_km = st.number_input(
+            "Annual mileage (km)", min_value=0.0, value=15000.0, step=500.0, key="coe_mileage"
+        )
+        estimate = estimate_from_coe_remaining(omv, status.remaining_years, annual_mileage_km=annual_mileage_km)
+        vehicle_valuation = estimate.suggested_valuation
+        st.info(
+            f"Fallback (COE-remaining depreciation) valuation: SGD {estimate.suggested_valuation:,.2f} "
+            f"(range SGD {estimate.low:,.2f} - {estimate.high:,.2f})"
+        )
+
 else:
     vehicle_age_years = st.number_input("Vehicle age (years)", min_value=0.0, value=2.0, step=0.5)
     annual_mileage_km = st.number_input("Annual mileage (km)", min_value=0.0, value=15000.0, step=500.0)
